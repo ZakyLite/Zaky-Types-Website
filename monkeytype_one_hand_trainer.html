@@ -268,6 +268,9 @@
       <button data-mode="audio" class="mode-btn px-3 py-1.5 rounded-lg transition-all text-textMuted hover:text-textMain flex items-center gap-1.5 border border-accent/20">
         <i class="fa-solid fa-headphones text-accent text-xs"></i> Audio Typist
       </button>
+      <button data-mode="code" class="mode-btn px-3 py-1.5 rounded-lg transition-all text-textMuted hover:text-textMain flex items-center gap-1">
+        <i class="fa-solid fa-code text-xs"></i> Fast Coding
+      </button>
     </div>
 
     <!-- Sub-mode Options -->
@@ -290,6 +293,11 @@
       <!-- Audio Progress Bar (Active in Audio Mode) -->
       <div id="audio-progress-wrapper" class="w-full bg-subBg h-2 rounded-full mb-4 overflow-hidden border border-gray-800 hidden">
         <div id="audio-progress-bar" class="h-full bg-accent transition-all duration-75 w-full"></div>
+      </div>
+
+      <div id="code-source-panel" class="hidden w-full mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-textMuted">
+        <span id="code-loading-status" aria-live="polite">Loading code from GitHub…</span>
+        <a id="code-source-link" class="text-accent hover:underline" target="_blank" rel="noopener noreferrer"></a>
       </div>
 
       <!-- AUDIO TYPIST SPECIFIC HUD (Shown only in Audio mode) -->
@@ -320,7 +328,7 @@
       </div>
 
       <!-- Main Display Box (Standard Words or Masked Audio Word Display) -->
-      <div id="words-wrapper" class="relative w-full overflow-x-hidden overflow-y-hidden min-h-[140px] max-h-[160px] cursor-pointer rounded-2xl p-4 transition-all" onclick="focusInput()">
+      <div id="words-wrapper" class="relative w-full overflow-x-hidden overflow-y-auto min-h-[140px] max-h-[300px] cursor-pointer rounded-2xl p-4 transition-all" onclick="focusInput()">
         <!-- Sliding Caret -->
         <div id="caret" class="blinking"></div>
         
@@ -545,8 +553,9 @@
     const config = {
       hand: 'both',       // 'both', 'left', 'right', 'home'
       layout: 'qwerty',   // 'qwerty', 'azerty'
-      mode: 'time',       // 'time', 'words', 'audio'
+      mode: 'time',       // 'time', 'words', 'audio', 'code'
       value: 30,          // 15, 30, 60 or 10, 25, 50
+      codeLanguage: 'python',
       sound: true,
       showKeyboard: true
     };
@@ -578,7 +587,8 @@
         currentSpokenWord: "",
         speechRate: 1.0,
         speechRequestId: 0
-      }
+      },
+      code: { requestId: 0, sourceUrl: '' }
     };
 
     /* ==========================================================================
@@ -701,6 +711,206 @@
       return result;
     }
 
+    // Fetch real source files at runtime. Only file URLs are listed here; code is never bundled in the page.
+    const CODE_SOURCES = {
+      python: [
+        'https://raw.githubusercontent.com/TheAlgorithms/Python/master/sorts/quick_sort.py',
+        'https://raw.githubusercontent.com/TheAlgorithms/Python/master/searches/binary_search.py',
+        'https://raw.githubusercontent.com/TheAlgorithms/Python/master/data_structures/linked_list/singly_linked_list.py'
+      ],
+      javascript: [
+        'https://raw.githubusercontent.com/trekhleb/javascript-algorithms/master/src/algorithms/sorting/quick-sort/quickSort.js',
+        'https://raw.githubusercontent.com/trekhleb/javascript-algorithms/master/src/algorithms/search/depth-first-search/depthFirstSearch.js',
+        'https://raw.githubusercontent.com/trekhleb/javascript-algorithms/master/src/algorithms/string/levenshtein-distance/levenshteinDistance.js'
+      ],
+      cpp: [
+        'https://raw.githubusercontent.com/TheAlgorithms/C-Plus-Plus/master/sorting/quick_sort.cpp',
+        'https://raw.githubusercontent.com/TheAlgorithms/C-Plus-Plus/master/search/binary_search.cpp',
+        'https://raw.githubusercontent.com/TheAlgorithms/C-Plus-Plus/master/data_structures/linked_list.cpp'
+      ]
+    };
+
+    function findFunctionEnd(source, openingBrace) {
+      let depth = 0;
+      let quote = '';
+      let escaped = false;
+      let lineComment = false;
+      let blockComment = false;
+
+      for (let i = openingBrace; i < source.length; i++) {
+        const char = source[i];
+        const next = source[i + 1];
+
+        if (lineComment) {
+          if (char === '\n') lineComment = false;
+          continue;
+        }
+        if (blockComment) {
+          if (char === '*' && next === '/') { blockComment = false; i++; }
+          continue;
+        }
+        if (quote) {
+          if (escaped) escaped = false;
+          else if (char === '\\') escaped = true;
+          else if (char === quote) quote = '';
+          continue;
+        }
+        if (char === '/' && next === '/') { lineComment = true; i++; continue; }
+        if (char === '/' && next === '*') { blockComment = true; i++; continue; }
+        if (char === '"' || char === "'" || char === '`') { quote = char; continue; }
+        if (char === '{') depth++;
+        if (char === '}' && --depth === 0) return i + 1;
+      }
+      return -1;
+    }
+
+    function removeCodeComments(source, language) {
+      let result = '';
+      let quote = '';
+      let escaped = false;
+      let lineComment = false;
+      let blockComment = false;
+      const supportsSlashComments = language !== 'python';
+
+      for (let i = 0; i < source.length; i++) {
+        const char = source[i];
+        const next = source[i + 1];
+
+        if (lineComment) {
+          if (char === '\n') { lineComment = false; result += '\n'; }
+          else result += ' ';
+          continue;
+        }
+        if (blockComment) {
+          if (char === '*' && next === '/') { result += '  '; blockComment = false; i++; }
+          else result += char === '\n' ? '\n' : ' ';
+          continue;
+        }
+        if (quote) {
+          result += char;
+          if (escaped) escaped = false;
+          else if (char === '\\') escaped = true;
+          else if (char === quote) quote = '';
+          continue;
+        }
+        if (char === '"' || char === "'" || (language !== 'python' && char === '`')) {
+          quote = char;
+          result += char;
+          continue;
+        }
+        if (supportsSlashComments && char === '/' && next === '/') {
+          lineComment = true;
+          result += '  ';
+          i++;
+          continue;
+        }
+        if (supportsSlashComments && char === '/' && next === '*') {
+          blockComment = true;
+          result += '  ';
+          i++;
+          continue;
+        }
+        if (language === 'python' && char === '#') {
+          lineComment = true;
+          result += ' ';
+          continue;
+        }
+        result += char;
+      }
+      return result;
+    }
+
+    function extractFunctionDefinitions(source, language) {
+      const definitions = [];
+      const lines = source.split('\n');
+
+      if (language === 'python') {
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          const match = line.match(/^(\s*)(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(/);
+          if (match) {
+            const indent = match[1].length;
+            let endLine = i + 1;
+            while (endLine < lines.length) {
+              const nextLine = lines[endLine];
+              if (nextLine.trim() && nextLine.match(/^\s*/)[0].length <= indent) break;
+              endLine++;
+            }
+            let startLine = i;
+            while (startLine > 0 && /^\s*@/.test(lines[startLine - 1])) startLine--;
+            const definition = lines.slice(startLine, endLine).join('\n').trim();
+            if (definition.length >= 40) definitions.push(definition);
+            i = endLine - 1;
+          }
+        }
+        return definitions;
+      }
+
+      const declarationPatterns = language === 'javascript'
+        ? [
+            /^[\t ]*(?:(?:export|default|async)\s+)*(?:function\s*\*?\s*[\w$]*\s*\([^)]*\)|(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s*)?(?:function\s*[\w$]*\s*)?\([^)]*\)\s*=>|(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s*)?[\w$]+\s*=>)/gm,
+            /^[\t ]*(?:async\s+)?(?:get\s+|set\s+)?[A-Za-z_$][\w$]*\s*\([^;{}]*\)\s*\{/gm
+          ]
+        : [ /^[\t ]*(?:(?:template\s*<[^\n]*>\s*)?)(?:[\w:~<>,*&]+\s+)+[\w:~]+\s*\([^;{}]*\)/gm ];
+
+      const starts = new Set();
+      for (const pattern of declarationPatterns) {
+        for (const match of source.matchAll(pattern)) {
+          const functionName = match[0].match(/([\w$~]+)\s*\([^()]*\)\s*\{?\s*$/)?.[1];
+          if (['if', 'for', 'while', 'switch', 'catch', 'return', 'sizeof'].includes(functionName)) continue;
+          let openingBrace = match[0].endsWith('{')
+            ? match.index + match[0].lastIndexOf('{')
+            : source.indexOf('{', match.index + match[0].length);
+          const boundary = source.slice(match.index + match[0].length, openingBrace < 0 ? undefined : openingBrace);
+          if (openingBrace < 0 || boundary.includes(';') || openingBrace - match.index > 700) continue;
+          const end = findFunctionEnd(source, openingBrace);
+          if (end < 0) continue;
+
+          let start = match.index;
+          if (language === 'cpp') {
+            const lineStart = source.lastIndexOf('\n', start - 1) + 1;
+            const before = source.slice(0, lineStart);
+            const previousLineStart = before.lastIndexOf('\n', Math.max(0, before.length - 2)) + 1;
+            const previousLine = before.slice(previousLineStart, lineStart).trim();
+            if (previousLine.startsWith('template <')) start = previousLineStart;
+          }
+          starts.add(`${start}:${end}`);
+        }
+      }
+
+      for (const range of starts) {
+        const [start, end] = range.split(':').map(Number);
+        const definition = source.slice(start, end).trim();
+        if (definition.length >= 40) definitions.push(definition);
+      }
+      return definitions;
+    }
+
+    async function fetchCodeSnippet() {
+      const urls = [...CODE_SOURCES[config.codeLanguage]];
+      // Shuffle the online source choices so repeated tests can use different examples.
+      urls.sort(() => Math.random() - 0.5);
+      let lastError;
+      for (const url of urls) {
+        try {
+          const response = await fetch(url, { cache: 'no-store' });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const sourceText = await response.text();
+          const commentFreeSource = removeCodeComments(sourceText.replace(/\r/g, ''), config.codeLanguage);
+          const definitions = extractFunctionDefinitions(commentFreeSource, config.codeLanguage);
+          if (!definitions.length) throw new Error('No function definitions found in this file');
+          // Prefer functions short enough to type in one focused practice round.
+          const manageable = definitions.filter(definition => definition.split('\n').length <= 45);
+          const candidates = manageable.length ? manageable : definitions;
+          const snippet = candidates[Math.floor(Math.random() * candidates.length)];
+          return { snippet, url };
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      throw lastError || new Error('No code source was available');
+    }
+
     /* ==========================================================================
        6. UI RENDERING & CARET POSITIONING
        ========================================================================== */
@@ -725,6 +935,17 @@
           wordDiv.appendChild(letterSpan);
         }
         container.appendChild(wordDiv);
+      } else if (config.mode === 'code') {
+        const codeDiv = document.createElement('div');
+        codeDiv.className = 'word current-word whitespace-pre-wrap break-words w-full';
+        const snippet = testState.words[0] || '';
+        for (const character of snippet) {
+          const letterSpan = document.createElement('span');
+          letterSpan.className = 'letter';
+          letterSpan.textContent = character;
+          codeDiv.appendChild(letterSpan);
+        }
+        container.appendChild(codeDiv);
       } else {
         // Standard Time / Words Mode
         testState.words.forEach((wordStr, wIndex) => {
@@ -745,7 +966,7 @@
     }
 
     function scrollCurrentWordIntoView() {
-      if (config.mode === 'audio') return;
+      if (config.mode === 'audio' || config.mode === 'code') return;
 
       const wrapper = document.getElementById('words-wrapper');
       const currentWordEl = document.getElementById('words-container').children[testState.currentWordIndex];
@@ -768,10 +989,10 @@
       const caret = document.getElementById('caret');
       const container = document.getElementById('words-container');
       const wrapper = document.getElementById('words-wrapper');
-      const currentWordEl = container.children[config.mode === 'audio' ? 0 : testState.currentWordIndex];
+      const currentWordEl = container.children[config.mode === 'audio' || config.mode === 'code' ? 0 : testState.currentWordIndex];
 
       if (!currentWordEl) return;
-      if (config.mode !== 'audio' && wrapper.scrollTop > 0) {
+      if (config.mode !== 'audio' && config.mode !== 'code' && wrapper.scrollTop > 0) {
         caret.classList.add('opacity-0');
         return;
       }
@@ -784,7 +1005,9 @@
 
       const letters = currentWordEl.querySelectorAll('.letter');
 
-      if (testState.currentCharIndex < letters.length) {
+      if (config.mode === 'code' && testState.currentCharIndex >= letters.length) {
+        caret.classList.add('opacity-0');
+      } else if (testState.currentCharIndex < letters.length) {
         const letterEl = letters[testState.currentCharIndex];
         const letterRect = letterEl.getBoundingClientRect();
         caret.style.transform = `translate(${letterRect.left - wrapperRect.left}px, ${letterRect.top - wrapperRect.top + 4}px)`;
@@ -847,7 +1070,8 @@
        7. TEST LOGIC & ENGINE
        ========================================================================== */
 
-    function initTest() {
+    async function initTest() {
+      const codeRequestId = ++testState.code.requestId;
       clearInterval(testState.timerInterval);
       clearInterval(testState.audio.wordTimerInterval);
 
@@ -866,6 +1090,10 @@
       testState.audio.wordTimeLimit = 6.0;
       testState.audio.wordTimeRemaining = 6.0;
       testState.audio.speechRequestId++;
+
+      document.getElementById('code-source-panel').classList.toggle('hidden', config.mode !== 'code');
+      document.getElementById('code-source-link').textContent = '';
+      document.getElementById('code-source-link').removeAttribute('href');
 
       // Mode-based setup
       if (config.mode === 'time') {
@@ -895,11 +1123,24 @@
         document.getElementById('live-timer').textContent = `6.0s`;
         document.getElementById('live-streak').textContent = `0x`;
         updateAudioHUD();
+      } else if (config.mode === 'code') {
+        const isUnlimitedCode = config.value === 'unlimited';
+        testState.timeLeft = isUnlimitedCode ? null : parseInt(config.value);
+        document.getElementById('live-timer-label').textContent = 'TIME';
+        document.getElementById('live-timer').textContent = isUnlimitedCode
+          ? '∞'
+          : testState.timeLeft >= 60 ? `${testState.timeLeft / 60}m` : `${testState.timeLeft}s`;
+        document.getElementById('stat-streak-box').classList.add('hidden');
+        document.getElementById('audio-hud').classList.add('hidden');
+        document.getElementById('audio-progress-wrapper').classList.add('hidden');
+        document.getElementById('stat-wpm-box').classList.remove('hidden');
+        document.getElementById('stat-acc-box').classList.remove('hidden');
+        document.getElementById('code-loading-status').textContent = `Fetching ${config.codeLanguage === 'cpp' ? 'C++' : config.codeLanguage} code from GitHub…`;
       }
 
       // Populate Words
       const count = config.mode === 'words' ? parseInt(config.value) : 100;
-      testState.words = generateWords(count);
+      testState.words = config.mode === 'code' ? [''] : generateWords(count);
 
       // Views Reset
       document.getElementById('test-view').classList.remove('hidden');
@@ -909,6 +1150,25 @@
 
       renderWords();
       renderKeyboard();
+      if (config.mode === 'code') {
+        try {
+          const result = await fetchCodeSnippet();
+          if (codeRequestId !== testState.code.requestId || config.mode !== 'code') return;
+          testState.words = [result.snippet];
+          testState.code.sourceUrl = result.url;
+          const sourceLink = document.getElementById('code-source-link');
+          sourceLink.href = result.url;
+          sourceLink.textContent = 'View source file ↗';
+          document.getElementById('code-loading-status').textContent = `Online ${config.codeLanguage === 'cpp' ? 'C++' : config.codeLanguage} snippet · type spaces, punctuation, and line breaks`;
+          renderWords();
+          focusInput();
+        } catch (error) {
+          if (codeRequestId !== testState.code.requestId) return;
+          document.getElementById('code-loading-status').textContent = 'Could not load a code snippet. Check your connection and press Esc to retry.';
+          console.error('Code snippet fetch failed:', error);
+        }
+        return;
+      }
       if (config.mode === 'audio') {
         testState.active = true;
         testState.startTime = Date.now();
@@ -923,15 +1183,19 @@
       testState.startTime = Date.now();
       document.getElementById('live-stats-header').style.opacity = '1';
 
-      if (config.mode === 'time') {
+      if (config.mode === 'time' || config.mode === 'code') {
         testState.timerInterval = setInterval(() => {
-          testState.timeLeft--;
-          document.getElementById('live-timer').textContent = `${testState.timeLeft}s`;
-          
+          const unlimitedCode = config.mode === 'code' && config.value === 'unlimited';
+          if (!unlimitedCode) {
+            testState.timeLeft--;
+            document.getElementById('live-timer').textContent = testState.timeLeft >= 60
+              ? `${testState.timeLeft / 60}m`
+              : `${testState.timeLeft}s`;
+          }
           recordSnapshot();
           updateLiveStats();
 
-          if (testState.timeLeft <= 0) {
+          if (!unlimitedCode && testState.timeLeft <= 0) {
             endTest();
           }
         }, 1000);
@@ -1041,7 +1305,13 @@
       if (testState.finished) return;
 
       if (!testState.active) {
+        if (config.mode === 'code' && !testState.words[0]) return;
         startTest();
+      }
+
+      if (config.mode === 'code') {
+        handleCodeInput(char, isBackspace, isSpace);
+        return;
       }
 
       const container = document.getElementById('words-container');
@@ -1160,6 +1430,43 @@
       }
     }
 
+    function handleCodeInput(char, isBackspace, isSpace) {
+      const snippet = testState.words[0] || '';
+      const codeBlock = document.getElementById('words-container').children[0];
+      const letters = codeBlock?.querySelectorAll('.letter');
+      if (!letters) return;
+
+      if (isBackspace) {
+        if (testState.currentCharIndex > 0) {
+          testState.currentCharIndex--;
+          letters[testState.currentCharIndex].className = 'letter';
+          updateCaretPosition();
+        }
+        return;
+      }
+
+      const typed = isSpace ? ' ' : char === '\n' ? '\n' : char === '\t' ? '  ' : char;
+      if (!typed || testState.currentCharIndex >= snippet.length) return;
+      playKeySound(typed === ' ' ? 'space' : 'click');
+      for (const typedCharacter of typed) {
+        if (testState.currentCharIndex >= snippet.length) break;
+        const expected = snippet[testState.currentCharIndex];
+        const letter = letters[testState.currentCharIndex];
+        testState.keystrokes.total++;
+        if (typedCharacter === expected) {
+          letter.classList.add('correct');
+          testState.keystrokes.correct++;
+        } else {
+          letter.classList.add('incorrect');
+          testState.keystrokes.incorrect++;
+        }
+        testState.currentCharIndex++;
+      }
+      updateCaretPosition();
+      updateLiveStats();
+      if (testState.currentCharIndex >= snippet.length) endTest();
+    }
+
     function endTest() {
       testState.finished = true;
       testState.active = false;
@@ -1185,7 +1492,9 @@
       document.getElementById('result-chars').textContent = `${testState.keystrokes.correct}/${testState.keystrokes.incorrect}/${testState.keystrokes.extra}/${testState.keystrokes.missed}`;
       document.getElementById('result-time').textContent = `${Math.round(totalTimeSec)}s`;
 
-      const modeDesc = `${config.hand.toUpperCase()} / ${config.layout.toUpperCase()} (${config.mode.toUpperCase()})`;
+      const modeDesc = config.mode === 'code'
+        ? `FAST CODING / ${config.codeLanguage.toUpperCase()}`
+        : `${config.hand.toUpperCase()} / ${config.layout.toUpperCase()} (${config.mode.toUpperCase()})`;
       document.getElementById('result-mode-desc').textContent = modeDesc;
 
       if (config.mode === 'audio') {
@@ -1338,6 +1647,12 @@
       } else if (e.key === ' ') {
         e.preventDefault();
         handleTypingInput('', false, true);
+      } else if (config.mode === 'code' && e.key === 'Tab') {
+        e.preventDefault();
+        handleTypingInput('\t', false, false);
+      } else if (config.mode === 'code' && e.key === 'Enter') {
+        e.preventDefault();
+        handleTypingInput('\n', false, false);
       } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         handleTypingInput(e.key, false, false);
       }
@@ -1400,9 +1715,25 @@
           subContainer.innerHTML = `
             <span class="px-3 py-1 text-xs text-accent font-mono"><i class="fa-solid fa-fire"></i> Speedrun Streak Mode</span>
           `;
+        } else if (config.mode === 'code') {
+          subContainer.innerHTML = `
+            <div class="flex items-center gap-1">
+              <button data-code-language="cpp" class="code-language-btn px-2.5 py-1.5 rounded-lg text-textMuted hover:text-textMain">C++</button>
+              <button data-code-language="python" class="code-language-btn px-2.5 py-1.5 rounded-lg bg-accent text-bg font-semibold shadow">Python</button>
+              <button data-code-language="javascript" class="code-language-btn px-2.5 py-1.5 rounded-lg text-textMuted hover:text-textMain">JavaScript</button>
+            </div>
+            <div class="flex items-center gap-1 border-l border-gray-700 pl-2">
+              <button data-code-duration="30" class="code-duration-btn px-2.5 py-1.5 rounded-lg bg-accent text-bg font-semibold shadow">30s</button>
+              <button data-code-duration="60" class="code-duration-btn px-2.5 py-1.5 rounded-lg text-textMuted hover:text-textMain">1m</button>
+              <button data-code-duration="unlimited" class="code-duration-btn px-2.5 py-1.5 rounded-lg text-textMuted hover:text-textMain">∞</button>
+            </div>
+          `;
+          config.value = 30;
         }
 
         bindSubmodeEvents();
+        bindCodeLanguageEvents();
+        bindCodeDurationEvents();
         initTest();
       });
     });
@@ -1421,6 +1752,34 @@
     }
 
     bindSubmodeEvents();
+
+    function bindCodeLanguageEvents() {
+      document.querySelectorAll('.code-language-btn').forEach(button => {
+        button.addEventListener('click', () => {
+          document.querySelectorAll('.code-language-btn').forEach(item => {
+            item.className = 'code-language-btn px-2.5 py-1.5 rounded-lg text-textMuted hover:text-textMain';
+          });
+          button.className = 'code-language-btn px-2.5 py-1.5 rounded-lg bg-accent text-bg font-semibold shadow';
+          config.codeLanguage = button.dataset.codeLanguage;
+          initTest();
+        });
+      });
+    }
+
+    function bindCodeDurationEvents() {
+      document.querySelectorAll('.code-duration-btn').forEach(button => {
+        button.addEventListener('click', () => {
+          document.querySelectorAll('.code-duration-btn').forEach(item => {
+            item.className = 'code-duration-btn px-2.5 py-1.5 rounded-lg text-textMuted hover:text-textMain';
+          });
+          button.className = 'code-duration-btn px-2.5 py-1.5 rounded-lg bg-accent text-bg font-semibold shadow';
+          config.value = button.dataset.codeDuration === 'unlimited'
+            ? 'unlimited'
+            : parseInt(button.dataset.codeDuration, 10);
+          initTest();
+        });
+      });
+    }
 
     // Toggle Sound Button
     document.getElementById('toggle-sound-btn').addEventListener('click', () => {
